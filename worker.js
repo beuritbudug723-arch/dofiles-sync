@@ -1,0 +1,396 @@
+const CONFIG = {
+  PAGE_SIZE: 20,
+  MAX_PAGE_SIZE: 50,
+  SYNC_MAX_VIDEOS: 500,
+  SYNC_BATCH_SIZE: 50
+};
+
+function json(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      "Cache-Control": "public, max-age=60",
+      ...extraHeaders
+    }
+  });
+}
+
+function privateJson(data, status = 200) {
+  return json(data, status, {
+    "Cache-Control": "no-store"
+  });
+}
+
+const VIDEO_FILTER = `
+  embedding_allowed = 1
+  AND publication_allowed = 1
+  AND embed_url IS NOT NULL
+  AND embed_url != ''
+`;
+
+function formatVideo(video) {
+  return {
+    id: video.id,
+    title: video.title,
+    thumbnail: video.thumbnail,
+    duration: video.duration,
+    category: video.category,
+    tags: video.tags,
+    embed: video.embed_url
+  };
+}
+
+function isAllowed(value) {
+  return value === true || value === 1 || value === "1";
+}
+
+function validHttpsUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+function cleanText(value, maxLength) {
+  return String(value ?? "").trim().slice(0, maxLength);
+}
+
+function normalizeVideo(row) {
+  if (!row || typeof row !== "object") return null;
+
+  if (!isAllowed(row.embedding_allowed) || !isAllowed(row.publication_allowed)) {
+    return null;
+  }
+
+  const video = {
+    id: cleanText(row.id, 120),
+    title: cleanText(row.title, 500),
+    thumbnail: cleanText(row.thumbnail, 2048),
+    duration: cleanText(row.duration, 40),
+    category: cleanText(row.category, 120),
+    tags: cleanText(row.tags, 1000),
+    embed_url: cleanText(row.embed_url || row.embed, 2048)
+  };
+
+  if (!/^[a-zA-Z0-9_-]+$/.test(video.id)) return null;
+  if (!video.title || !video.embed_url) return null;
+  if (!validHttpsUrl(video.embed_url)) return null;
+  if (video.thumbnail && !validHttpsUrl(video.thumbnail)) return null;
+
+  return video;
+}
+
+async function handleSync(request, env) {
+  if (!env.SYNC_SECRET) {
+    return privateJson({
+      success: false,
+      message: "Secret Worker SYNC_SECRET belum diatur"
+    }, 500);
+  }
+
+  const authorization = request.headers.get("Authorization") || "";
+  const expected = "Bearer " + env.SYNC_SECRET;
+
+  if (authorization !== expected) {
+    return privateJson({
+      success: false,
+      message: "Token sinkronisasi tidak valid"
+    }, 401);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return privateJson({
+      success: false,
+      message: "Body harus berupa JSON yang valid"
+    }, 400);
+  }
+
+  const rows = Array.isArray(body) ? body : body?.videos;
+
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return privateJson({
+      success: false,
+      message: "Data videos kosong atau format tidak valid"
+    }, 400);
+  }
+
+  if (rows.length > CONFIG.SYNC_MAX_VIDEOS) {
+    return privateJson({
+      success: false,
+      message: "Maksimal " + CONFIG.SYNC_MAX_VIDEOS + " video per permintaan"
+    }, 413);
+  }
+
+  const accepted = [];
+  let rejected = 0;
+  const seen = new Set();
+
+  for (const row of rows) {
+    const video = normalizeVideo(row);
+
+    if (!video || seen.has(video.id)) {
+      rejected++;
+      continue;
+    }
+
+    seen.add(video.id);
+    accepted.push(video);
+  }
+
+  if (accepted.length === 0) {
+    return privateJson({
+      success: true,
+      received: rows.length,
+      upserted: 0,
+      rejected,
+      message: "Tidak ada data yang memenuhi syarat. D1 tidak diubah."
+    });
+  }
+
+  let upserted = 0;
+
+  try {
+    for (let i = 0; i < accepted.length; i += CONFIG.SYNC_BATCH_SIZE) {
+      const batch = accepted.slice(i, i + CONFIG.SYNC_BATCH_SIZE);
+
+      const statements = batch.map(video =>
+        env.DB.prepare(`
+          INSERT INTO videos (
+            id,
+            title,
+            thumbnail,
+            duration,
+            category,
+            tags,
+            embed_url,
+            embedding_allowed,
+            publication_allowed
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)
+          ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            thumbnail = excluded.thumbnail,
+            duration = excluded.duration,
+            category = excluded.category,
+            tags = excluded.tags,
+            embed_url = excluded.embed_url,
+            embedding_allowed = 1,
+            publication_allowed = 1
+        `).bind(
+          video.id,
+          video.title,
+          video.thumbnail,
+          video.duration,
+          video.category,
+          video.tags,
+          video.embed_url
+        )
+      );
+
+      await env.DB.batch(statements);
+      upserted += batch.length;
+    }
+
+    return privateJson({
+      success: true,
+      received: rows.length,
+      upserted,
+      rejected,
+      message: "Sinkronisasi berhasil. Data lama yang tidak dikirim tetap dipertahankan."
+    });
+  } catch (error) {
+    return privateJson({
+      success: false,
+      message: "Gagal menyimpan data ke D1",
+      error: error.message,
+      processedBeforeError: upserted
+    }, 500);
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+
+    if (request.method === "OPTIONS") {
+      return json({ success: true });
+    }
+
+    if (url.pathname === "/sync") {
+      if (request.method !== "POST") {
+        return privateJson({
+          success: false,
+          message: "Gunakan POST untuk endpoint sinkronisasi"
+        }, 405);
+      }
+
+      if (!env.DB) {
+        return privateJson({
+          success: false,
+          message: "Binding D1 DB belum tersedia"
+        }, 500);
+      }
+
+      return handleSync(request, env);
+    }
+
+    if (request.method !== "GET") {
+      return json({
+        success: false,
+        message: "Method tidak diizinkan"
+      }, 405);
+    }
+
+    if (!["/", "/catalog", "/categories", "/video"].includes(url.pathname)) {
+      return json({
+        success: false,
+        message: "Endpoint tidak ditemukan"
+      }, 404);
+    }
+
+    try {
+      if (!env.DB) {
+        return json({
+          success: false,
+          message: "Binding D1 DB belum tersedia"
+        }, 500);
+      }
+
+      // DETAIL SATU VIDEO
+      if (url.pathname === "/video") {
+        const id = (url.searchParams.get("id") || "").trim();
+
+        if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+          return json({
+            success: false,
+            message: "ID video tidak valid"
+          }, 400);
+        }
+
+        const video = await env.DB.prepare(`
+          SELECT
+            id,
+            title,
+            thumbnail,
+            duration,
+            category,
+            tags,
+            embed_url
+          FROM videos
+          WHERE id = ?
+            AND ${VIDEO_FILTER}
+          LIMIT 1
+        `).bind(id).first();
+
+        if (!video) {
+          return json({
+            success: false,
+            message: "Video tidak ditemukan atau tidak tersedia"
+          }, 404);
+        }
+
+        return json({
+          success: true,
+          video: formatVideo(video)
+        });
+      }
+
+      // DAFTAR KATEGORI
+      if (url.pathname === "/categories" || url.pathname === "/") {
+        const result = await env.DB.prepare(`
+          SELECT DISTINCT category
+          FROM videos
+          WHERE ${VIDEO_FILTER}
+          ORDER BY category
+        `).all();
+
+        return json({
+          success: true,
+          categories: result.results.map(row => row.category)
+        });
+      }
+
+      // KATALOG VIDEO
+      const page = Math.max(
+        1,
+        Number(url.searchParams.get("page")) || 1
+      );
+
+      const limit = Math.min(
+        CONFIG.MAX_PAGE_SIZE,
+        Math.max(
+          1,
+          Number(url.searchParams.get("limit")) || CONFIG.PAGE_SIZE
+        )
+      );
+
+      const keyword = (url.searchParams.get("q") || "").trim();
+      const category = (url.searchParams.get("category") || "").trim();
+
+      const conditions = [VIDEO_FILTER];
+      const bindings = [];
+
+      if (keyword) {
+        conditions.push("title LIKE ?");
+        bindings.push("%" + keyword + "%");
+      }
+
+      if (category) {
+        conditions.push("category = ?");
+        bindings.push(category);
+      }
+
+      const where = conditions.join(" AND ");
+
+      const countResult = await env.DB.prepare(`
+        SELECT COUNT(*) AS total
+        FROM videos
+        WHERE ${where}
+      `).bind(...bindings).first();
+
+      const total = countResult.total || 0;
+      const totalPages = Math.ceil(total / limit);
+      const offset = (page - 1) * limit;
+
+      const result = await env.DB.prepare(`
+        SELECT
+          id,
+          title,
+          thumbnail,
+          duration,
+          category,
+          tags,
+          embed_url
+        FROM videos
+        WHERE ${where}
+        ORDER BY RANDOM()
+        LIMIT ? OFFSET ?
+      `).bind(...bindings, limit, offset).all();
+
+      return json({
+        success: true,
+        total,
+        page,
+        limit,
+        totalPages,
+        videos: result.results.map(formatVideo)
+      });
+
+    } catch (error) {
+      return json({
+        success: false,
+        message: "Kesalahan Worker",
+        error: error.message
+      }, 500);
+    }
+  }
+};
