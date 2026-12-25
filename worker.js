@@ -373,7 +373,7 @@ export default {
           embed_url
         FROM videos
         WHERE ${where}
-        ORDER BY ${isLatest ? "updated_at DESC, rowid DESC" : "RANDOM()"}
+        ORDER BY created_at DESC, rowid DESC
         LIMIT ? OFFSET ?
       `).bind(...bindings, limit, offset).all();
 
