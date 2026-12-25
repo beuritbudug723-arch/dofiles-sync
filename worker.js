@@ -172,12 +172,10 @@ async function handleSync(request, env) {
             category,
             tags,
             embed_url,
-            source,
-            synced_at,
             embedding_allowed,
             publication_allowed
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, 'adultembed', CURRENT_TIMESTAMP, 1, 1)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)
           ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             thumbnail = excluded.thumbnail,
@@ -185,8 +183,6 @@ async function handleSync(request, env) {
             category = excluded.category,
             tags = excluded.tags,
             embed_url = excluded.embed_url,
-            source = 'adultembed',
-            synced_at = CURRENT_TIMESTAMP,
             embedding_allowed = 1,
             publication_allowed = 1
         `).bind(
@@ -344,10 +340,6 @@ export default {
       const conditions = [VIDEO_FILTER];
       const bindings = [];
 
-      if (isLatest) {
-        conditions.push("source = 'adultembed'");
-      }
-
       if (keyword) {
         conditions.push("title LIKE ?");
         bindings.push("%" + keyword + "%");
@@ -381,7 +373,7 @@ export default {
           embed_url
         FROM videos
         WHERE ${where}
-        ORDER BY ${isLatest ? "synced_at DESC, rowid DESC" : "RANDOM()"}
+        ORDER BY ${isLatest ? "updated_at DESC, rowid DESC" : "RANDOM()"}
         LIMIT ? OFFSET ?
       `).bind(...bindings, limit, offset).all();
 
