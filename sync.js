@@ -1,31 +1,62 @@
 /**
- * DOFILES metadata sync.
- *
- * This job only consumes an authorized JSON API/feed. It does not scrape
- * websites or bypass access controls. It fails closed unless both endpoints
- * and credentials are configured.
- *
- * Expected source JSON:
- *   { "videos": [ { id, title, thumbnail, embed_url, duration, category,
- *                   tags, embedding_allowed, publication_allowed } ] }
- * or a top-level array with the same objects.
- *
- * Worker ingestion endpoint must independently authenticate the request,
- * validate permissions, and upsert into D1 without deleting existing rows.
+ * DOFILES metadata sync from AdultEmbed's public JSON browse API.
+ * AdultEmbed documents that API results contain approved, currently playable videos.
+ * Its terms permit displaying videos with its embed player and metadata.
  */
-const required = ["SOURCE_API_URL", "WORKER_INGEST_URL", "WORKER_SYNC_TOKEN"];
+const REQUIRED = ["SOURCE_API_URL", "WORKER_INGEST_URL", "WORKER_SYNC_TOKEN"];
+const PAGE_SIZE = 100;
+const MAX_PAGES = 5; // 500 rows per run; Worker accepts up to 500 per request.
 
 function fail(message) {
   console.error("SYNC ERROR:", message);
   process.exit(1);
 }
 
-function allowed(value) {
-  return value === true || value === 1 || value === "1";
+function text(value) {
+  return String(value ?? "").trim();
+}
+
+function names(value) {
+  if (!Array.isArray(value)) return text(value);
+  return value.map(item => typeof item === "string" ? item : item?.name || item?.slug || "")
+    .filter(Boolean).join(", ");
+}
+
+function normalize(row) {
+  if (!row || row.id == null || !row.title) return null;
+
+  const id = text(row.id);
+  const embedUrl = `https://adultembed.com/player/embed/${encodeURIComponent(id)}/`;
+  const thumbnail = text(row.thumbnail);
+
+  if (!/^[a-zA-Z0-9_-]+$/.test(id)) return null;
+  if (thumbnail && !/^https:\/\//i.test(thumbnail)) return null;
+
+  return {
+    id,
+    title: text(row.title),
+    thumbnail,
+    embed_url: embedUrl,
+    duration: text(row.duration || row.duration_seconds || ""),
+    category: names(row.categories || row.category),
+    tags: names(row.tags),
+    // AdultEmbed states its public API only returns approved, playable videos.
+    embedding_allowed: 1,
+    publication_allowed: 1
+  };
+}
+
+async function getJson(url, headers) {
+  const response = await fetch(url, {
+    headers,
+    signal: AbortSignal.timeout(30000)
+  });
+  if (!response.ok) fail(`Source API returned HTTP ${response.status}: ${url}`);
+  return response.json();
 }
 
 async function main() {
-  for (const key of required) {
+  for (const key of REQUIRED) {
     if (!process.env[key]) fail(`Missing required environment variable: ${key}`);
   }
 
@@ -34,68 +65,71 @@ async function main() {
   if (sourceUrl.protocol !== "https:" || ingestUrl.protocol !== "https:") {
     fail("Only HTTPS source and Worker URLs are allowed.");
   }
+  if (sourceUrl.hostname !== "adultembed.com") {
+    fail("This sync adapter is configured for the official adultembed.com API only.");
+  }
 
   const sourceHeaders = { accept: "application/json" };
   if (process.env.SOURCE_API_TOKEN) {
     sourceHeaders.authorization = `Bearer ${process.env.SOURCE_API_TOKEN}`;
   }
 
-  const sourceResponse = await fetch(sourceUrl, {
-    headers: sourceHeaders,
-    signal: AbortSignal.timeout(30000)
-  });
-  if (!sourceResponse.ok) fail(`Source API returned HTTP ${sourceResponse.status}`);
+  const all = [];
+  const seen = new Set();
 
-  const sourceData = await sourceResponse.json();
-  const rows = Array.isArray(sourceData) ? sourceData : sourceData.videos;
-  if (!Array.isArray(rows)) fail('Source response must be an array or contain a "videos" array.');
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const pageUrl = new URL(sourceUrl);
+    pageUrl.searchParams.set("page", String(page));
+    pageUrl.searchParams.set("page_size", String(PAGE_SIZE));
+    pageUrl.searchParams.set("sort", "newest");
+    pageUrl.searchParams.set("orientation", "all");
 
-  const videos = rows
-    .filter((v) => v && allowed(v.embedding_allowed) && allowed(v.publication_allowed))
-    .map((v) => ({
-      id: String(v.id || "").trim(),
-      title: String(v.title || "").trim(),
-      thumbnail: String(v.thumbnail || "").trim(),
-      embed_url: String(v.embed_url || v.embed || "").trim(),
-      duration: v.duration == null ? "" : String(v.duration),
-      category: String(v.category || "").trim(),
-      tags: String(v.tags || "").trim(),
-      embedding_allowed: 1,
-      publication_allowed: 1
-    }))
-    .filter((v) =>
-      v.id &&
-      v.title &&
-      (!v.thumbnail || /^https:\/\//i.test(v.thumbnail)) &&
-      /^https:\/\//i.test(v.embed_url)
-    );
+    const data = await getJson(pageUrl, sourceHeaders);
+    const rows = data.results;
+    if (!Array.isArray(rows)) fail('AdultEmbed response has no "results" array.');
 
-  if (videos.length === 0) {
-    console.log("No eligible videos found. Nothing sent; existing D1 data is untouched.");
+    for (const row of rows) {
+      const video = normalize(row);
+      if (video && !seen.has(video.id)) {
+        seen.add(video.id);
+        all.push(video);
+      }
+    }
+
+    if (rows.length < PAGE_SIZE) break;
+  }
+
+  if (all.length === 0) {
+    console.log("No eligible videos found. D1 was not changed.");
     return;
   }
 
-  // Dry-run is intentionally enabled in the workflow until the Worker
-  // ingestion route and its token authentication have been configured.
   if (process.env.SYNC_DRY_RUN !== "false") {
-    console.log(`DRY RUN: ${videos.length} eligible records validated; nothing written.`);
-    console.log("Set SYNC_DRY_RUN=false only after the protected Worker ingestion endpoint is ready.");
+    console.log(`DRY RUN: ${all.length} AdultEmbed records validated; nothing written.`);
+    console.log("The existing D1 catalog remains unchanged.");
     return;
   }
 
-  const response = await fetch(ingestUrl, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${process.env.WORKER_SYNC_TOKEN}`
-    },
-    body: JSON.stringify({ videos }),
-    signal: AbortSignal.timeout(60000)
-  });
+  for (let i = 0; i < all.length; i += 500) {
+    const batch = all.slice(i, i + 500);
+    const response = await fetch(ingestUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${process.env.WORKER_SYNC_TOKEN}`
+      },
+      body: JSON.stringify({ videos: batch }),
+      signal: AbortSignal.timeout(60000)
+    });
 
-  const resultText = await response.text();
-  if (!response.ok) fail(`Worker ingestion returned HTTP ${response.status}: ${resultText.slice(0, 500)}`);
-  console.log("Worker ingestion response:", resultText.slice(0, 2000));
+    const resultText = await response.text();
+    if (!response.ok) {
+      fail(`Worker ingestion returned HTTP ${response.status}: ${resultText.slice(0, 500)}`);
+    }
+    console.log("Worker ingestion:", resultText.slice(0, 1500));
+  }
+
+  console.log(`Sync complete: ${all.length} records processed.`);
 }
 
-main().catch((error) => fail(error?.message || String(error)));
+main().catch(error => fail(error?.message || String(error)));
