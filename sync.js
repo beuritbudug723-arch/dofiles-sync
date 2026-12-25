@@ -66,7 +66,7 @@ async function main() {
     .filter((v) =>
       v.id &&
       v.title &&
-      /^https:\/\//i.test(v.thumbnail) &&
+      (!v.thumbnail || /^https:\/\//i.test(v.thumbnail)) &&
       /^https:\/\//i.test(v.embed_url)
     );
 
