@@ -47,6 +47,29 @@ async function storePublicCache(request, response, ttlSeconds) {
   return cacheable;
 }
 
+async function warmVideoDetailCache(request, videos, ttlSeconds = 86400) {
+  try {
+    await Promise.all(videos.map(async video => {
+      const detailUrl = new URL("/video", request.url);
+      detailUrl.searchParams.set("id", video.id);
+
+      const detailResponse = json({
+        success: true,
+        video: formatVideo(video)
+      }, 200, {
+        "Cache-Control": "public, max-age=" + ttlSeconds
+      });
+
+      await caches.default.put(
+        new Request(detailUrl.toString(), { method: "GET" }),
+        detailResponse
+      );
+    }));
+  } catch {
+    // Cache detail gagal tidak boleh menggagalkan katalog.
+  }
+}
+
 const VIDEO_FILTER = `
   embedding_allowed = 1
   AND publication_allowed = 1
@@ -417,6 +440,10 @@ export default {
         ORDER BY created_at DESC, rowid DESC
         LIMIT ? OFFSET ?
       `).bind(...bindings, limit, offset).all();
+
+      // Hangatkan cache detail untuk semua video pada halaman katalog.
+      // Klik video dari katalog tidak perlu membaca D1 lagi.
+      await warmVideoDetailCache(request, result.results, 86400);
 
       return storePublicCache(request, json({
         success: true,
