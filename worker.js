@@ -172,10 +172,12 @@ async function handleSync(request, env) {
             category,
             tags,
             embed_url,
+            source,
+            synced_at,
             embedding_allowed,
             publication_allowed
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'adultembed', CURRENT_TIMESTAMP, 1, 1)
           ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             thumbnail = excluded.thumbnail,
@@ -183,6 +185,8 @@ async function handleSync(request, env) {
             category = excluded.category,
             tags = excluded.tags,
             embed_url = excluded.embed_url,
+            source = 'adultembed',
+            synced_at = CURRENT_TIMESTAMP,
             embedding_allowed = 1,
             publication_allowed = 1
         `).bind(
@@ -250,7 +254,7 @@ export default {
       }, 405);
     }
 
-    if (!["/", "/catalog", "/categories", "/video"].includes(url.pathname)) {
+    if (!["/", "/catalog", "/latest", "/categories", "/video"].includes(url.pathname)) {
       return json({
         success: false,
         message: "Endpoint tidak ditemukan"
@@ -336,8 +340,13 @@ export default {
       const keyword = (url.searchParams.get("q") || "").trim();
       const category = (url.searchParams.get("category") || "").trim();
 
+      const isLatest = url.pathname === "/latest";
       const conditions = [VIDEO_FILTER];
       const bindings = [];
+
+      if (isLatest) {
+        conditions.push("source = 'adultembed'");
+      }
 
       if (keyword) {
         conditions.push("title LIKE ?");
@@ -372,7 +381,7 @@ export default {
           embed_url
         FROM videos
         WHERE ${where}
-        ORDER BY RANDOM()
+        ORDER BY ${isLatest ? "synced_at DESC, rowid DESC" : "RANDOM()"}
         LIMIT ? OFFSET ?
       `).bind(...bindings, limit, offset).all();
 
