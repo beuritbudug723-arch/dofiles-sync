@@ -1,0 +1,11 @@
+{
+  "name": "dofiles-sync",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:xvideos": "node test-xvideos.js"
+  },
+  "dependencies": {
+    "@rodrigogs/xvideos": "3.2.2"
+  }
+}
