@@ -1,0 +1,35 @@
+name: DOFILES Sync
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dofiles-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run authorized metadata sync
+        env:
+          SOURCE_API_URL: ${{ secrets.SOURCE_API_URL }}
+          SOURCE_API_TOKEN: ${{ secrets.SOURCE_API_TOKEN }}
+          WORKER_INGEST_URL: ${{ secrets.WORKER_INGEST_URL }}
+          WORKER_SYNC_TOKEN: ${{ secrets.WORKER_SYNC_TOKEN }}
+          SYNC_DRY_RUN: "true"
+        run: node sync.js
