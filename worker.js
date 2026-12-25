@@ -25,6 +25,28 @@ function privateJson(data, status = 200) {
   });
 }
 
+async function storePublicCache(request, response, ttlSeconds) {
+  if (!response.ok) return response;
+
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "public, max-age=" + ttlSeconds);
+
+  const cacheable = new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
+
+  try {
+    const key = new Request(request.url, { method: "GET" });
+    await caches.default.put(key, cacheable.clone());
+  } catch {
+    // Cache gagal tidak boleh membuat endpoint katalog ikut gagal.
+  }
+
+  return cacheable;
+}
+
 const VIDEO_FILTER = `
   embedding_allowed = 1
   AND publication_allowed = 1
@@ -266,6 +288,16 @@ export default {
       }, 404);
     }
 
+    // Cek cache SEBELUM menjalankan query D1.
+    const cacheTtl = (url.pathname === "/" || url.pathname === "/categories" || url.pathname === "/video") ? 300 : 120;
+    try {
+      const cacheKey = new Request(url.toString(), { method: "GET" });
+      const cached = await caches.default.match(cacheKey);
+      if (cached) return cached;
+    } catch {
+      // Jika cache tidak tersedia, lanjutkan ke D1 seperti biasa.
+    }
+
     try {
       if (!env.DB) {
         return json({
@@ -307,10 +339,10 @@ export default {
           }, 404);
         }
 
-        return json({
+        return storePublicCache(request, json({
           success: true,
           video: formatVideo(video)
-        });
+        }), cacheTtl);
       }
 
       // DAFTAR KATEGORI
@@ -322,10 +354,10 @@ export default {
           ORDER BY category
         `).all();
 
-        return json({
+        return storePublicCache(request, json({
           success: true,
           categories: result.results.map(row => row.category)
-        });
+        }), cacheTtl);
       }
 
       // KATALOG VIDEO
@@ -386,14 +418,14 @@ export default {
         LIMIT ? OFFSET ?
       `).bind(...bindings, limit, offset).all();
 
-      return json({
+      return storePublicCache(request, json({
         success: true,
         total,
         page,
         limit,
         totalPages,
         videos: result.results.map(formatVideo)
-      });
+      }), cacheTtl);
 
     } catch (error) {
       return json({
