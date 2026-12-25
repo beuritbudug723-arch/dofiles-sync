@@ -185,6 +185,15 @@ async function handleSync(request, env) {
             embed_url = excluded.embed_url,
             embedding_allowed = 1,
             publication_allowed = 1
+          WHERE
+            videos.title IS NOT excluded.title OR
+            videos.thumbnail IS NOT excluded.thumbnail OR
+            videos.duration IS NOT excluded.duration OR
+            videos.category IS NOT excluded.category OR
+            videos.tags IS NOT excluded.tags OR
+            videos.embed_url IS NOT excluded.embed_url OR
+            videos.embedding_allowed IS NOT 1 OR
+            videos.publication_allowed IS NOT 1
         `).bind(
           video.id,
           video.title,
