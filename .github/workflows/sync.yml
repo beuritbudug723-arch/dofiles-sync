@@ -29,5 +29,5 @@ jobs:
           SOURCE_API_TOKEN: ${{ secrets.SOURCE_API_TOKEN }}
           WORKER_INGEST_URL: ${{ secrets.WORKER_INGEST_URL }}
           WORKER_SYNC_TOKEN: ${{ secrets.WORKER_SYNC_TOKEN }}
-          SYNC_DRY_RUN: "false"
+          SYNC_DRY_RUN: "true"
         run: node sync.js
