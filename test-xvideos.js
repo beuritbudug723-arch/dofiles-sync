@@ -5,12 +5,13 @@
 import xvideos from "@rodrigogs/xvideos";
 
 function clean(value, max = 500) {
-  return String(value ?? "").replace(/[\\r\\n\\t]+/g, " ").trim().slice(0, max);
+  return String(value ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, max);
 }
 
 function normalize(item) {
   const rawId = clean(item?.videoId, 120);
-  const id = rawId.replace(/^video\\./i, "");
+  // The library returns IDs in the form "video.<id>".
+  const id = rawId.replace(/^video\./i, "");
   const sourceUrl = clean(item?.url, 1000);
   const thumbnail = clean(item?.thumbnailUrl, 1000);
   const title = clean(item?.title, 300);
@@ -20,25 +21,28 @@ function normalize(item) {
   let thumbnailOk = false;
   try {
     const u = new URL(sourceUrl);
-    sourceUrlOk = u.protocol === "https:" && u.hostname === "www.xvideos.com";
+    sourceUrlOk = u.protocol === "https:" &&
+      u.hostname === "www.xvideos.com" &&
+      u.pathname.includes("/video." + id + "/");
   } catch {}
   try {
     const u = new URL(thumbnail);
-    thumbnailOk = u.protocol === "https:" && /(^|\\.)xvideos-cdn\\.com$/i.test(u.hostname);
+    thumbnailOk = u.protocol === "https:" &&
+      /(^|\.)xvideos-cdn\.com$/i.test(u.hostname);
   } catch {}
 
   const idOk = /^[a-zA-Z0-9_-]+$/.test(id) && id.length > 0;
   const embedUrl = idOk ? `https://www.xvideos.com/embedframe/${id}` : "";
 
   return {
+    rawId,
     id,
     idOk,
-    title,
-    titleOk: title.length > 0,
+    titlePresent: title.length > 0,
     duration,
-    thumbnail,
+    thumbnailHost: (() => { try { return new URL(thumbnail).hostname; } catch { return ""; } })(),
     thumbnailOk,
-    sourceUrl,
+    sourceHost: (() => { try { return new URL(sourceUrl).hostname; } catch { return ""; } })(),
     sourceUrlOk,
     candidateEmbedUrl: embedUrl,
     metadataValid: idOk && title.length > 0 && thumbnailOk && sourceUrlOk
