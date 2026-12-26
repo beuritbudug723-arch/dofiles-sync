@@ -546,6 +546,34 @@ export default {
       return handleSync(request, env);
     }
 
+    // Endpoint pemeriksaan KV: hanya membaca daftar key katalog, tidak mengubah data.
+    if (url.pathname === "/__kv-status") {
+      if (!env.CACHE) {
+        return privateJson({ success: false, binding: "CACHE", available: false }, 500);
+      }
+      try {
+        const version = (await env.CACHE.get(CATALOG_VERSION_KEY, "text")) || "0";
+        const listed = await env.CACHE.list({ prefix: "dofiles:v1:/catalog", limit: 50 });
+        return privateJson({
+          success: true,
+          binding: "CACHE",
+          available: true,
+          catalogVersion: version,
+          matchingKeyCount: listed.keys.length,
+          keys: listed.keys.map(item => item.name),
+          listComplete: !listed.list_complete ? false : true,
+          cursor: listed.cursor || null
+        });
+      } catch (error) {
+        return privateJson({
+          success: false,
+          binding: "CACHE",
+          available: true,
+          error: error && error.message ? error.message : String(error)
+        }, 500);
+      }
+    }
+
     if (request.method !== "GET") {
       return json({
         success: false,
