@@ -47,7 +47,7 @@ async function storePublicCache(request, response, ttlSeconds) {
   return cacheable;
 }
 
-async function warmVideoDetailCache(request, videos, ttlSeconds = 86400) {
+async function warmVideoDetailCache(request, videos, ttlSeconds = 3600) {
   try {
     await Promise.all(videos.map(async video => {
       const detailUrl = new URL("/video", request.url);
@@ -315,7 +315,7 @@ export default {
     // TTL cache per endpoint untuk menekan pembacaan D1 saat trafik tinggi.
     // Detail video lebih lama karena cache detail juga dihangatkan dari katalog.
     const cacheTtl =
-      url.pathname === "/video" ? 86400 :
+      url.pathname === "/video" ? 3600 :
       url.pathname === "/categories" || url.pathname === "/" ? 3600 :
       600;
     try {
@@ -448,7 +448,7 @@ export default {
 
       // Hangatkan cache detail untuk semua video pada halaman katalog.
       // Klik video dari katalog tidak perlu membaca D1 lagi.
-      await warmVideoDetailCache(request, result.results, 86400);
+      await warmVideoDetailCache(request, result.results, 3600);
 
       return storePublicCache(request, json({
         success: true,
