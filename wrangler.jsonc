@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "plain-butterfly-d717",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-26",
+  "workers_dev": true,
+  "account_id": "822c8d072dea821f5e9dadc366c8842a",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "xvideos-catalog",
+      "database_id": "21ca266c-448c-43ee-8633-07c05e96f50b"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "CACHE",
+      "id": "adcf392bd34f4100b7f02f038fdc7073"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 1 * * *"]
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": false,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true,
+      "persist": true
+    },
+    "traces": {
+      "enabled": false,
+      "head_sampling_rate": 1,
+      "persist": true
+    },
+    "issues": {
+      "enabled": false
+    }
+  }
+}
