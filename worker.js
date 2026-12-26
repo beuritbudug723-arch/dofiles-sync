@@ -2,7 +2,9 @@ const CONFIG = {
   PAGE_SIZE: 20,
   MAX_PAGE_SIZE: 50,
   SYNC_MAX_VIDEOS: 500,
-  SYNC_BATCH_SIZE: 50
+  SYNC_BATCH_SIZE: 50,
+  WARM_BATCH_SIZE: 800,
+  WARM_CACHE_TTL: 2592000
 };
 
 function json(data, status = 200, extraHeaders = {}) {
@@ -169,6 +171,98 @@ async function warmVideoDetailCache(request, env, videos, ttlSeconds = 3600) {
     }));
   } catch {
     // Cache detail gagal tidak boleh menggagalkan katalog.
+  }
+}
+
+const WARM_STATE_KEY = "dofiles:warm-all:state";
+
+async function runAutomaticWarm(env) {
+  if (!env.DB || !env.CACHE) {
+    console.log("Automatic KV warm skipped: DB or CACHE binding missing.");
+    return;
+  }
+
+  let state;
+  try {
+    state = await env.CACHE.get(WARM_STATE_KEY, "json");
+  } catch (error) {
+    console.log("Cannot read warm state:", error.message);
+    return;
+  }
+
+  state = state && Number.isFinite(Number(state.offset))
+    ? state
+    : { offset: 0, completed: false };
+
+  if (state.completed) {
+    console.log("Automatic KV warm already completed.");
+    return;
+  }
+
+  const offset = Math.max(0, Number(state.offset) || 0);
+  const batchSize = CONFIG.WARM_BATCH_SIZE;
+
+  try {
+    const result = await env.DB.prepare(`
+      SELECT
+        id,
+        title,
+        thumbnail,
+        duration,
+        category,
+        tags,
+        embed_url
+      FROM videos
+      WHERE ${VIDEO_FILTER}
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT ? OFFSET ?
+    `).bind(batchSize, offset).all();
+
+    const videos = result.results || [];
+    if (videos.length === 0) {
+      await env.CACHE.put(WARM_STATE_KEY, JSON.stringify({
+        offset,
+        completed: true,
+        completedAt: new Date().toISOString()
+      }));
+      console.log("Automatic KV warm completed at offset", offset);
+      return;
+    }
+
+    // 800 detail keys per day stays below the Workers KV Free write allowance
+    // of 1,000 writes/day, leaving room for normal catalog traffic and state.
+    for (let i = 0; i < videos.length; i += 40) {
+      const batch = videos.slice(i, i + 40);
+      await Promise.all(batch.map(video => {
+        const detailUrl = new URL("https://cache.invalid/video");
+        detailUrl.searchParams.set("id", video.id);
+        const key = publicCacheKey(new Request(detailUrl.toString()));
+        const body = JSON.stringify({
+          success: true,
+          video: formatVideo(video)
+        });
+        return env.CACHE.put(key, body, {
+          expirationTtl: CONFIG.WARM_CACHE_TTL
+        });
+      }));
+    }
+
+    const nextOffset = offset + videos.length;
+    const completed = videos.length < batchSize;
+    await env.CACHE.put(WARM_STATE_KEY, JSON.stringify({
+      offset: nextOffset,
+      completed,
+      updatedAt: new Date().toISOString(),
+      completedAt: completed ? new Date().toISOString() : null
+    }));
+
+    console.log("Automatic KV warm batch complete:", {
+      cached: videos.length,
+      nextOffset,
+      completed
+    });
+  } catch (error) {
+    console.log("Automatic KV warm failed; cursor unchanged:", error.message);
   }
 }
 
@@ -563,5 +657,8 @@ export default {
         error: error.message
       }, 500);
     }
+  },
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runAutomaticWarm(env));
   }
 };
