@@ -33,11 +33,21 @@ function publicCacheKey(request) {
 
 async function getPublicCache(request, env, ttlSeconds) {
   const key = publicCacheKey(request);
-  const localKey = new Request(new URL(request.url).origin + new URL(request.url).pathname + new URL(request.url).search, { method: "GET" });
+  const url = new URL(request.url);
+  url.searchParams.sort();
+  const localKey = new Request(url.toString(), { method: "GET" });
 
   try {
     const local = await caches.default.match(localKey);
-    if (local) return local;
+    if (local) {
+      const headers = new Headers(local.headers);
+      headers.set("X-Dofiles-Cache", "LOCAL-HIT");
+      return new Response(local.body, {
+        status: local.status,
+        statusText: local.statusText,
+        headers
+      });
+    }
   } catch {
     // Lanjutkan ke cache bersama.
   }
@@ -51,7 +61,8 @@ async function getPublicCache(request, env, ttlSeconds) {
           headers: {
             "Content-Type": "application/json; charset=utf-8",
             "Access-Control-Allow-Origin": "*",
-            "Cache-Control": "public, max-age=" + ttlSeconds
+            "Cache-Control": "public, max-age=" + ttlSeconds,
+            "X-Dofiles-Cache": "KV-HIT"
           }
         });
 
@@ -70,12 +81,12 @@ async function getPublicCache(request, env, ttlSeconds) {
 
   return null;
 }
-
 async function storePublicCache(request, env, response, ttlSeconds) {
   if (!response.ok) return response;
 
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "public, max-age=" + ttlSeconds);
+  headers.set("X-Dofiles-Cache", "D1-MISS");
 
   const body = await response.clone().text();
   const cacheable = new Response(body, {
