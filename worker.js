@@ -27,15 +27,47 @@ function privateJson(data, status = 200) {
   });
 }
 
-function publicCacheKey(request) {
+const CATALOG_VERSION_KEY = "dofiles:catalog-cache-version";
+
+function isCatalogCacheRequest(request) {
+  const path = new URL(request.url).pathname;
+  return path === "/" || path === "/catalog" || path === "/latest" || path === "/categories";
+}
+
+async function getCatalogCacheVersion(env) {
+  if (!env.CACHE) return "0";
+  try {
+    return (await env.CACHE.get(CATALOG_VERSION_KEY, "text")) || "0";
+  } catch {
+    return "0";
+  }
+}
+
+async function invalidateCatalogCaches(env) {
+  if (!env.CACHE) return false;
+  try {
+    await env.CACHE.put(CATALOG_VERSION_KEY, Date.now().toString());
+    return true;
+  } catch (error) {
+    console.log("Catalog cache invalidation failed:", error.message);
+    return false;
+  }
+}
+
+function publicCacheKey(request, catalogVersion = "0") {
   const url = new URL(request.url);
   url.searchParams.sort();
-  return "dofiles:v1:" + url.pathname + (url.search ? url.search : "");
+  const version = isCatalogCacheRequest(request) ? ":cv" + catalogVersion : "";
+  return "dofiles:v1:" + url.pathname + version + (url.search ? url.search : "");
 }
 
 async function getPublicCache(request, env, ttlSeconds) {
-  const key = publicCacheKey(request);
+  const catalogVersion = isCatalogCacheRequest(request)
+    ? await getCatalogCacheVersion(env)
+    : "0";
+  const key = publicCacheKey(request, catalogVersion);
   const url = new URL(request.url);
+  if (isCatalogCacheRequest(request)) url.searchParams.set("__cv", catalogVersion);
   url.searchParams.sort();
   const localKey = new Request(url.toString(), { method: "GET" });
 
@@ -89,6 +121,9 @@ async function getPublicCache(request, env, ttlSeconds) {
 async function storePublicCache(request, env, response, ttlSeconds) {
   if (!response.ok) return response;
 
+  const catalogVersion = isCatalogCacheRequest(request)
+    ? await getCatalogCacheVersion(env)
+    : "0";
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "public, max-age=" + ttlSeconds);
   headers.set("X-Dofiles-Cache", "D1-MISS");
@@ -101,6 +136,7 @@ async function storePublicCache(request, env, response, ttlSeconds) {
   });
 
   const localUrl = new URL(request.url);
+  if (isCatalogCacheRequest(request)) localUrl.searchParams.set("__cv", catalogVersion);
   localUrl.searchParams.sort();
   const localKey = new Request(localUrl.toString(), { method: "GET" });
 
@@ -112,7 +148,7 @@ async function storePublicCache(request, env, response, ttlSeconds) {
 
   if (env.CACHE) {
     try {
-      await env.CACHE.put(publicCacheKey(request), body, {
+      await env.CACHE.put(publicCacheKey(request, catalogVersion), body, {
         expirationTtl: Math.max(60, ttlSeconds)
       });
     } catch {
@@ -450,12 +486,17 @@ async function handleSync(request, env) {
       upserted += batch.length;
     }
 
+    const catalogCacheInvalidated = await invalidateCatalogCaches(env);
+
     return privateJson({
       success: true,
       received: rows.length,
       upserted,
       rejected,
-      message: "Sinkronisasi berhasil. Data lama yang tidak dikirim tetap dipertahankan."
+      catalogCacheInvalidated,
+      message: catalogCacheInvalidated
+        ? "Sinkronisasi berhasil. Cache semua halaman katalog dan kategori diperbarui."
+        : "Data berhasil disimpan ke D1, tetapi cache katalog belum dapat diperbarui karena KV tidak tersedia."
     });
   } catch (error) {
     return privateJson({
