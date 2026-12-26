@@ -106,6 +106,27 @@ async function getPublicCache(request, env, ttlSeconds) {
     if (local) {
       const headers = new Headers(local.headers);
       headers.set("X-Dofiles-Cache", "LOCAL-HIT");
+
+      // Jika cache lokal ditemukan tetapi KV kosong, isi KV dari salinan
+      // cache lokal agar permintaan berikutnya dapat menjadi KV-HIT.
+      if (env.CACHE) {
+        try {
+          console.log("KV BACKFILL START:", key);
+          const localBody = await local.clone().text();
+          await env.CACHE.put(key, localBody, {
+            expirationTtl: Math.max(60, ttlSeconds)
+          });
+          console.log("KV BACKFILL SUCCESS:", key);
+          headers.set("X-Dofiles-KV", "BACKFILL-SUCCESS");
+        } catch (error) {
+          const message = error && error.message ? error.message : String(error);
+          console.error("KV BACKFILL FAILED:", { key, message });
+          headers.set("X-Dofiles-KV", "BACKFILL-FAILED");
+        }
+      } else {
+        headers.set("X-Dofiles-KV", "BINDING-MISSING");
+      }
+
       return new Response(local.body, {
         status: local.status,
         statusText: local.statusText,
