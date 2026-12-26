@@ -567,6 +567,40 @@ export default {
       return handleSync(request, env);
     }
 
+    // Tes tulis-baca KV secara langsung untuk memisahkan masalah binding dari alur cache katalog.
+    if (url.pathname === "/__kv-write-test") {
+      if (!env.CACHE) {
+        return privateJson({ success: false, binding: "CACHE", available: false }, 500);
+      }
+      const testKey = "dofiles:v1:/catalog:diagnostic-write-test";
+      const testValue = JSON.stringify({
+        test: true,
+        timestamp: new Date().toISOString(),
+        worker: "plain-butterfly-d717"
+      });
+      try {
+        await env.CACHE.put(testKey, testValue, { expirationTtl: 300 });
+        const readBack = await env.CACHE.get(testKey, "text");
+        const listed = await env.CACHE.list({ prefix: "dofiles:v1:/catalog:diagnostic-write-test", limit: 10 });
+        return privateJson({
+          success: true,
+          binding: "CACHE",
+          writeCompleted: true,
+          readBackMatches: readBack === testValue,
+          readBack,
+          listedKeys: listed.keys.map(item => item.name),
+          listComplete: listed.list_complete === true
+        });
+      } catch (error) {
+        return privateJson({
+          success: false,
+          binding: "CACHE",
+          writeCompleted: false,
+          error: error && error.message ? error.message : String(error)
+        }, 500);
+      }
+    }
+
     // Endpoint pemeriksaan KV: hanya membaca daftar key katalog, tidak mengubah data.
     if (url.pathname === "/__kv-status") {
       if (!env.CACHE) {
