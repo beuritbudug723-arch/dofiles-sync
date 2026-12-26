@@ -121,23 +121,51 @@ async function storePublicCache(request, env, response, ttlSeconds) {
   return cacheable;
 }
 
-async function warmVideoDetailCache(request, videos, ttlSeconds = 3600) {
+async function warmVideoDetailCache(request, env, videos, ttlSeconds = 3600) {
   try {
     await Promise.all(videos.map(async video => {
-      const detailUrl = new URL("/video", request.url);
+      // Gunakan URL detail bersih agar parameter katalog (mis. utm_source)
+      // tidak membuat cache detail berbeda dari URL yang dipakai pengunjung.
+      const detailUrl = new URL("/video", new URL(request.url).origin);
       detailUrl.searchParams.set("id", video.id);
 
-      const detailResponse = json({
+      const body = JSON.stringify({
         success: true,
         video: formatVideo(video)
-      }, 200, {
-        "Cache-Control": "public, max-age=" + ttlSeconds
       });
 
-      await caches.default.put(
-        new Request(detailUrl.toString(), { method: "GET" }),
-        detailResponse
-      );
+      const headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Cache-Control": "public, max-age=" + ttlSeconds
+      };
+
+      const detailRequest = new Request(detailUrl.toString(), { method: "GET" });
+
+      // Simpan ke cache lokal sebagai optimasi di lokasi edge saat ini.
+      try {
+        await caches.default.put(
+          detailRequest,
+          new Response(body, { status: 200, headers })
+        );
+      } catch {
+        // Lanjutkan mencoba menyimpan ke KV.
+      }
+
+      // Simpan juga ke KV agar detail tersedia lintas lokasi Cloudflare.
+      if (env.CACHE) {
+        try {
+          await env.CACHE.put(
+            publicCacheKey(detailRequest),
+            body,
+            { expirationTtl: Math.max(60, ttlSeconds) }
+          );
+        } catch {
+          // Kegagalan KV tidak boleh menggagalkan pemuatan katalog.
+        }
+      }
     }));
   } catch {
     // Cache detail gagal tidak boleh menggagalkan katalog.
@@ -517,7 +545,7 @@ export default {
 
       // Hangatkan cache detail untuk semua video pada halaman katalog.
       // Klik video dari katalog tidak perlu membaca D1 lagi.
-      await warmVideoDetailCache(request, result.results, 3600);
+      await warmVideoDetailCache(request, env, result.results, 3600);
 
       return storePublicCache(request, env, json({
         success: true,
