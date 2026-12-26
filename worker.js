@@ -25,23 +25,83 @@ function privateJson(data, status = 200) {
   });
 }
 
-async function storePublicCache(request, response, ttlSeconds) {
+function publicCacheKey(request) {
+  const url = new URL(request.url);
+  url.searchParams.sort();
+  return "dofiles:v1:" + url.pathname + (url.search ? url.search : "");
+}
+
+async function getPublicCache(request, env, ttlSeconds) {
+  const key = publicCacheKey(request);
+  const localKey = new Request(new URL(request.url).origin + new URL(request.url).pathname + new URL(request.url).search, { method: "GET" });
+
+  try {
+    const local = await caches.default.match(localKey);
+    if (local) return local;
+  } catch {
+    // Lanjutkan ke cache bersama.
+  }
+
+  if (env.CACHE) {
+    try {
+      const cachedText = await env.CACHE.get(key, "text");
+      if (cachedText !== null) {
+        const response = new Response(cachedText, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "public, max-age=" + ttlSeconds
+          }
+        });
+
+        try {
+          await caches.default.put(localKey, response.clone());
+        } catch {
+          // Cache lokal hanya optimasi tambahan.
+        }
+
+        return response;
+      }
+    } catch {
+      // KV gagal tidak boleh menghentikan endpoint; lanjutkan ke D1.
+    }
+  }
+
+  return null;
+}
+
+async function storePublicCache(request, env, response, ttlSeconds) {
   if (!response.ok) return response;
 
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "public, max-age=" + ttlSeconds);
 
-  const cacheable = new Response(response.body, {
+  const body = await response.clone().text();
+  const cacheable = new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers
   });
 
+  const localUrl = new URL(request.url);
+  localUrl.searchParams.sort();
+  const localKey = new Request(localUrl.toString(), { method: "GET" });
+
   try {
-    const key = new Request(request.url, { method: "GET" });
-    await caches.default.put(key, cacheable.clone());
+    await caches.default.put(localKey, cacheable.clone());
   } catch {
-    // Cache gagal tidak boleh membuat endpoint katalog ikut gagal.
+    // Cache lokal gagal tidak boleh menggagalkan endpoint.
+  }
+
+  if (env.CACHE) {
+    try {
+      await env.CACHE.put(publicCacheKey(request), body, {
+        expirationTtl: Math.max(60, ttlSeconds)
+      });
+    } catch {
+      // KV gagal tidak boleh menggagalkan endpoint.
+    }
   }
 
   return cacheable;
@@ -318,13 +378,8 @@ export default {
       url.pathname === "/video" ? 3600 :
       url.pathname === "/categories" || url.pathname === "/" ? 3600 :
       600;
-    try {
-      const cacheKey = new Request(url.toString(), { method: "GET" });
-      const cached = await caches.default.match(cacheKey);
-      if (cached) return cached;
-    } catch {
-      // Jika cache tidak tersedia, lanjutkan ke D1 seperti biasa.
-    }
+    const cached = await getPublicCache(request, env, cacheTtl);
+    if (cached) return cached;
 
     try {
       if (!env.DB) {
@@ -367,7 +422,7 @@ export default {
           }, 404);
         }
 
-        return storePublicCache(request, json({
+        return storePublicCache(request, env, json({
           success: true,
           video: formatVideo(video)
         }), cacheTtl);
@@ -382,7 +437,7 @@ export default {
           ORDER BY category
         `).all();
 
-        return storePublicCache(request, json({
+        return storePublicCache(request, env, json({
           success: true,
           categories: result.results.map(row => row.category)
         }), cacheTtl);
@@ -450,7 +505,7 @@ export default {
       // Klik video dari katalog tidak perlu membaca D1 lagi.
       await warmVideoDetailCache(request, result.results, 3600);
 
-      return storePublicCache(request, json({
+      return storePublicCache(request, env, json({
         success: true,
         total,
         page,
