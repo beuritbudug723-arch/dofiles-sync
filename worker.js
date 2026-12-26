@@ -3,7 +3,7 @@ const CONFIG = {
   MAX_PAGE_SIZE: 50,
   SYNC_MAX_VIDEOS: 500,
   SYNC_BATCH_SIZE: 50,
-  WARM_BATCH_SIZE: 800,
+  WARM_BATCH_SIZE: 700,
   WARM_CACHE_TTL: 2592000
 };
 
@@ -229,7 +229,7 @@ async function runAutomaticWarm(env) {
       return;
     }
 
-    // 800 detail keys per day stays below the Workers KV Free write allowance
+    // 700 detail keys per day stays below the Workers KV Free write allowance
     // of 1,000 writes/day, leaving room for normal catalog traffic and state.
     for (let i = 0; i < videos.length; i += 40) {
       const batch = videos.slice(i, i + 40);
