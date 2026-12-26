@@ -37,21 +37,7 @@ async function getPublicCache(request, env, ttlSeconds) {
   url.searchParams.sort();
   const localKey = new Request(url.toString(), { method: "GET" });
 
-  try {
-    const local = await caches.default.match(localKey);
-    if (local) {
-      const headers = new Headers(local.headers);
-      headers.set("X-Dofiles-Cache", "LOCAL-HIT");
-      return new Response(local.body, {
-        status: local.status,
-        statusText: local.statusText,
-        headers
-      });
-    }
-  } catch {
-    // Lanjutkan ke cache bersama.
-  }
-
+  // Uji cache bersama terlebih dahulu agar KV-HIT dapat terlihat.
   if (env.CACHE) {
     try {
       const cachedText = await env.CACHE.get(key, "text");
@@ -61,6 +47,8 @@ async function getPublicCache(request, env, ttlSeconds) {
           headers: {
             "Content-Type": "application/json; charset=utf-8",
             "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, Authorization",
             "Cache-Control": "public, max-age=" + ttlSeconds,
             "X-Dofiles-Cache": "KV-HIT"
           }
@@ -75,8 +63,23 @@ async function getPublicCache(request, env, ttlSeconds) {
         return response;
       }
     } catch {
-      // KV gagal tidak boleh menghentikan endpoint; lanjutkan ke D1.
+      // KV gagal tidak boleh menghentikan endpoint; lanjutkan ke cache lokal.
     }
+  }
+
+  try {
+    const local = await caches.default.match(localKey);
+    if (local) {
+      const headers = new Headers(local.headers);
+      headers.set("X-Dofiles-Cache", "LOCAL-HIT");
+      return new Response(local.body, {
+        status: local.status,
+        statusText: local.statusText,
+        headers
+      });
+    }
+  } catch {
+    // Lanjutkan ke D1.
   }
 
   return null;
