@@ -124,16 +124,12 @@ async function storePublicCache(request, env, response, ttlSeconds) {
   const catalogVersion = isCatalogCacheRequest(request)
     ? await getCatalogCacheVersion(env)
     : "0";
+  const key = publicCacheKey(request, catalogVersion);
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "public, max-age=" + ttlSeconds);
   headers.set("X-Dofiles-Cache", "D1-MISS");
 
   const body = await response.clone().text();
-  const cacheable = new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers
-  });
 
   const localUrl = new URL(request.url);
   if (isCatalogCacheRequest(request)) localUrl.searchParams.set("__cv", catalogVersion);
@@ -141,22 +137,38 @@ async function storePublicCache(request, env, response, ttlSeconds) {
   const localKey = new Request(localUrl.toString(), { method: "GET" });
 
   try {
-    await caches.default.put(localKey, cacheable.clone());
-  } catch {
-    // Cache lokal gagal tidak boleh menggagalkan endpoint.
+    await caches.default.put(localKey, new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    }));
+  } catch (error) {
+    console.log("LOCAL CACHE PUT FAILED:", error && error.message ? error.message : String(error));
   }
 
-  if (env.CACHE) {
+  if (!env.CACHE) {
+    console.log("KV PUT SKIPPED: CACHE binding tidak tersedia. Key:", key);
+    headers.set("X-Dofiles-KV", "BINDING-MISSING");
+  } else {
     try {
-      await env.CACHE.put(publicCacheKey(request, catalogVersion), body, {
+      console.log("KV PUT START:", key);
+      await env.CACHE.put(key, body, {
         expirationTtl: Math.max(60, ttlSeconds)
       });
-    } catch {
-      // KV gagal tidak boleh menggagalkan endpoint.
+      console.log("KV PUT SUCCESS:", key);
+      headers.set("X-Dofiles-KV", "PUT-SUCCESS");
+    } catch (error) {
+      const message = error && error.message ? error.message : String(error);
+      console.error("KV PUT FAILED:", { key, message });
+      headers.set("X-Dofiles-KV", "PUT-FAILED");
     }
   }
 
-  return cacheable;
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
 }
 
 async function warmVideoDetailCache(request, env, videos, ttlSeconds = 3600) {
