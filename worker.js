@@ -312,7 +312,12 @@ export default {
     }
 
     // Cek cache SEBELUM menjalankan query D1.
-    const cacheTtl = (url.pathname === "/" || url.pathname === "/categories" || url.pathname === "/video") ? 300 : 120;
+    // TTL cache per endpoint untuk menekan pembacaan D1 saat trafik tinggi.
+    // Detail video lebih lama karena cache detail juga dihangatkan dari katalog.
+    const cacheTtl =
+      url.pathname === "/video" ? 86400 :
+      url.pathname === "/categories" || url.pathname === "/" ? 3600 :
+      600;
     try {
       const cacheKey = new Request(url.toString(), { method: "GET" });
       const cached = await caches.default.match(cacheKey);
